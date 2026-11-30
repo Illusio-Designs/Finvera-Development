@@ -317,6 +317,7 @@ function CalendarLinkReader({ onChange }: { onChange: (link: CalendarLink) => vo
 export default function SocialCalendar() {
   const { roles, rolesReady, me } = useShell();
   const limited = !roles.includes("admin");
+  const canManagePublishing = rolesReady && (!limited || roles.includes("social"));
   const meId = me?.id ?? null;
   const [{ post: linkedPost, assignedToMe }, setCalendarLink] = useState<CalendarLink>({ post: null, assignedToMe: false });
   const [profileOpen, setProfileOpen] = useState(false);
@@ -624,8 +625,6 @@ export default function SocialCalendar() {
      already limited to those brands); deleting stays with the assignee. */
   const canEdit = (p?: Partial<Post> | null) => !!p;
   const canDelete = (p?: Partial<Post> | null) => !limited || (!!p && p.assigneeId === meId);
-  /* Approving: admins, or the Social media manager the post is waiting with. */
-  const canApprove = (p?: Partial<Post> | null) => !limited || (!!p && p.assigneeId === meId && !!users.find((u) => u.id === meId)?.roles?.some((role) => role === "social" || role === "admin"));
   const notYours = (p: Partial<Post>) => toast("This post isn't yours to delete", "warn", {
     description: `It's assigned to ${userById(p.assigneeId ?? null)?.name || "nobody yet"} — only they or an admin can delete it.`,
   });
@@ -675,9 +674,21 @@ export default function SocialCalendar() {
   const istToday = () => new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
   const [handoff, setHandoff] = useWorkflowDialog<Handoff>();
   const peopleFor = (role: Role) => users.filter((u) => (u.roles || []).includes(role));
+  function approvalPeople(p: Post) {
+    const candidates = users.filter((user) => user.roles?.includes("social") ||
+      (user.roles?.includes("admin") && (user.id === p.assigneeId || user.id === p.team?.social)));
+    if (me?.id != null && me.name && roles.includes("social") && !candidates.some((user) => user.id === me.id)) {
+      candidates.push({ id: me.id, name: me.name, avatar: me.avatar, roles });
+    }
+    return candidates;
+  }
+  function approvalOwner(p: Post, candidates: User[]) {
+    return [p.assigneeId, p.team?.social, meId]
+      .find((id) => id != null && candidates.some((user) => user.id === id)) ?? null;
+  }
   function askHandoff(p: Post, role: Role, patch: Partial<Post>, kind: Handoff["kind"]) {
-    const picked = p.team?.[role] ?? null;
-    const list = peopleFor(role);
+    const list = kind === "approve" ? approvalPeople(p) : peopleFor(role);
+    const picked = kind === "approve" ? approvalOwner(p, list) : p.team?.[role] ?? null;
     const late = kind === "approve" && liveTimePassed(p) && !jobsFor(p.id).some((job) => job.status === "published");
     const tomorrow = new Date(); tomorrow.setDate(tomorrow.getDate() + 1);
     setHandoff({ post: p, role, patch, kind, note: "", busy: false, chosen: picked ?? (list.length === 1 ? list[0].id : null),
@@ -801,6 +812,7 @@ export default function SocialCalendar() {
 
   /* Done: goes straight to the person picked at upload; asks only when nobody was picked. */
   async function advance(p: Post): Promise<boolean> {
+    if ((p.status === "approval" || p.status === "ready") && !canManagePublishing) return false;
     if (p.status === "ready") {
       const links = await dialog.prompt({ title: "Confirm live post links", message: "Paste the Instagram/Facebook post links, separated by spaces. This confirms manual publication; it does not publish anything.", placeholder: "https://www.instagram.com/p/…", confirmText: "Confirm posted" });
       if (!links?.trim()) return false;
@@ -815,9 +827,9 @@ export default function SocialCalendar() {
       return false;
     }
     const kind = p.status === "approval" ? "approve" : "next";
-    const picked = p.team?.[hop.role];
+    const picked = kind === "approve" ? approvalOwner(p, approvalPeople(p)) : p.team?.[hop.role];
     // Overdue approval always asks when it should go live.
-    if (picked && users.some((u) => u.id === picked) && !(kind === "approve" && liveTimePassed(p) && !jobsFor(p.id).some((job) => job.status === "published"))) { return applyHandoff(p, hop.role, hop.patch, kind, picked); }
+    if (picked && (kind === "approve" || users.some((u) => u.id === picked)) && !(kind === "approve" && liveTimePassed(p) && !jobsFor(p.id).some((job) => job.status === "published"))) { return applyHandoff(p, hop.role, hop.patch, kind, picked); }
     askHandoff(p, hop.role, hop.patch, kind);
     return true;
   }
@@ -838,9 +850,9 @@ export default function SocialCalendar() {
   }
   const doneLabel = (p: Post) => {
     const hop = nextHop(p);
-    if (!hop) return p.status === "ready" ? "Mark as posted" : "";
+    if (!hop) return p.status === "ready" && canManagePublishing ? "Mark as posted" : "";
     if (p.status === "planned" || p.status === "client") return "Start work";
-    if (p.status === "approval") return canApprove(p) ? "Approve & schedule" : "";
+    if (p.status === "approval") return canManagePublishing ? "Approve & schedule" : "";
     const picked = users.find((u) => u.id === p.team?.[hop.role]);
     const where = picked ? picked.name.split(" ")[0] : ROLE_META[hop.role].label;
     return `Done → ${where}`;
@@ -1270,7 +1282,7 @@ export default function SocialCalendar() {
 
   function renderReview(p: Post) {
     return <div className="adm-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setViewId(null); }}>
-      <SocialReviewPanel post={{ ...p, caption: composeCaption(p).text }} loaded={!!p._full} preflightIssues={preflight?.id === p.id ? preflight.issues : []} preflightError={preflight?.id === p.id ? preflight.error : undefined} preflightLoading={preflight?.id !== p.id || preflight.version !== p.updatedAt || preflight.loading} canReview={canApprove(p)} reviewer={userById(p.assigneeId)?.name || "Unassigned"}
+      <SocialReviewPanel post={{ ...p, caption: composeCaption(p).text }} loaded={!!p._full} preflightIssues={preflight?.id === p.id ? preflight.issues : []} preflightError={preflight?.id === p.id ? preflight.error : undefined} preflightLoading={preflight?.id !== p.id || preflight.version !== p.updatedAt || preflight.loading} canReview={canManagePublishing} reviewer={userById(p.assigneeId)?.name || "Unassigned"}
         channels={platformsFor(p).filter((platform) => !jobsFor(p.id).some((job) => job.platform === platform && job.status === "published")).map((platform) => PLATFORM_NAME[platform])} onClose={() => setViewId(null)}
         onEdit={() => { if (jobsFor(p.id).some((job) => job.platform === "facebook" && job.status === "published")) setTagCorrection(p); else { dirty.current = new Set(); setEditing({ ...p }); } setViewId(null); }}
         onApprove={async () => { if (await advance(p)) setViewId(null); }}
@@ -1375,13 +1387,13 @@ export default function SocialCalendar() {
                   if (js.some((job) => job.platform === "facebook" && job.status === "published")) { setTagCorrection(full); setViewId(null); return; }
                   dirty.current = new Set(); setEditing({ ...full }); setViewId(null);
                 }}>{js.some((job) => job.status === "published") ? "Correct Instagram tags" : "Edit tags & content"}</button>}
-                {(["failed", "missed"].includes(j.status) || (j.status === "check" && !limited)) && <button type="button" className="cal-btn sm" onClick={() => retryJob(j)}>{j.status === "check" ? "Confirm absent & retry" : j.status === "missed" ? "Post now" : "Retry"}</button>}
-                {["failed", "check", "missed"].includes(j.status) && <details className="cal-task-more"><DisclosureSummary>Already posted manually?</DisclosureSummary><button type="button" className="cal-btn sm" onClick={() => markJobPosted(j)}>I posted it myself</button></details>}
+                {canManagePublishing && p.status === "ready" && (["failed", "missed"].includes(j.status) || (j.status === "check" && !limited)) && <button type="button" className="cal-btn sm" onClick={() => retryJob(j)}>{j.status === "check" ? "Confirm absent & retry" : j.status === "missed" ? "Post now" : "Retry"}</button>}
+                {canManagePublishing && ["failed", "check", "missed"].includes(j.status) && <details className="cal-task-more"><DisclosureSummary>Already posted manually?</DisclosureSummary><button type="button" className="cal-btn sm" onClick={() => markJobPosted(j)}>I posted it myself</button></details>}
               </div>
             </div>
           );
         })}
-        {!allOut && p.status === "ready" && acc && canEdit(p) && platformsFor(p).length > 0 && !js.some((j) => j.status === "publishing") && (
+        {!allOut && p.status === "ready" && acc && canManagePublishing && platformsFor(p).length > 0 && !js.some((j) => ["publishing", "check"].includes(j.status)) && (
           <button type="button" className="cal-btn sm" onClick={() => publishNow(p)}>Publish now</button>
         )}
       </div>
@@ -1579,7 +1591,7 @@ export default function SocialCalendar() {
       {uploadId != null && posts.find((p) => p.id === uploadId) && renderUpload(posts.find((p) => p.id === uploadId)!)}
       {uploads && renderUploadHistory(uploads)}
       {handoff && (() => {
-        const h = handoff, list = peopleFor(h.role), meta = ROLE_META[h.role];
+        const h = handoff, list = h.kind === "approve" ? approvalPeople(h.post) : peopleFor(h.role), meta = ROLE_META[h.role];
         const title = h.kind === "approve" ? "Approve & schedule" : h.kind === "back" ? "Send back for changes" : h.kind === "move" ? `Move to ${STAGES.find((x) => x.id === h.patch.status)?.title}` : `Done — who's next?`;
         const btn = h.kind === "approve" ? "Approve & schedule" : h.kind === "back" ? "Send back" : h.chosen ? `Send to ${list.find((u) => u.id === h.chosen)?.name.split(" ")[0] || "them"}` : "Move without a person";
         return (

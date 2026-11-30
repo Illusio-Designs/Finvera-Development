@@ -3,7 +3,10 @@ const workflow = require("./socialPostMachine");
 const { contentHash } = require("./socialContent");
 const reviewMachine = require("./socialReviewMachine");
 const fail = (status, message) => { throw Object.assign(new Error(message), { status }); };
-const canApprove = (post, user) => rolesOf(user).includes("admin") || (rolesOf(user).includes("social") && Number(post.assigneeId) === Number(user.id));
+function canManagePublishing(post, user, socialScope) {
+  const roles = rolesOf(user);
+  return roles.includes("admin") || (roles.includes("social") && socialScope?.has(post.client) === true);
+}
 function liveLink(url, platform) {
   try {
     const u = new URL(url);
@@ -13,7 +16,7 @@ function liveLink(url, platform) {
   } catch { return false; }
 }
 
-function prepareUpdate(post, incoming, user, jobs = [], reviewPlatforms = null) {
+function prepareUpdate(post, incoming, user, jobs = [], reviewPlatforms = null, socialScope) {
   const data = { ...incoming };
   const expected = data._expectedUpdatedAt;
   delete data._expectedUpdatedAt;
@@ -44,7 +47,7 @@ function prepareUpdate(post, incoming, user, jobs = [], reviewPlatforms = null) 
     if (data.status === "approval" && !require("./socialPreflight").array(next.media).length) fail(400, "Upload the finished work before sending for review.");
   }
   if (data.status === "ready" && post.status !== "ready") {
-    if (post.status !== "approval" || !canApprove(post, user)) fail(403, "Only the assigned social reviewer or an admin can approve a post in Pending approval.");
+    if (post.status !== "approval" || !canManagePublishing(post, user, socialScope)) fail(403, "A social media manager with access to this brand or an admin can approve a post in Pending approval.");
     const reviewContentChanged = contentHash({ ...post, postDate: null, postTime: null }) !== contentHash({ ...post, ...data, postDate: null, postTime: null });
     if (reviewContentChanged) fail(409, "Save content changes first, then review and approve the saved version.");
     const next = { ...post, ...data };
@@ -59,7 +62,7 @@ function prepareUpdate(post, incoming, user, jobs = [], reviewPlatforms = null) 
     const links = String(data.channels || "").match(/https:\/\/[^\s]+/g) || [];
     const intended = [...new Set(jobs.filter((j) => j.status !== "cancelled").map((j) => j.platform))];
     if (intended.some((platform) => !links.some((url) => liveLink(url, platform)))) fail(400, "Provide the live link for every intended platform before confirming Posted.");
-    if (!manual || post.status !== "ready" || !canApprove(post, user) || !links.length || links.some((u) => !liveLink(u, "instagram") && !liveLink(u, "facebook"))) fail(400, "Confirm the live Instagram/Facebook post links from Ready to post, or use a publishing job’s verification action.");
+    if (!manual || post.status !== "ready" || !canManagePublishing(post, user, socialScope) || !links.length || links.some((u) => !liveLink(u, "instagram") && !liveLink(u, "facebook"))) fail(400, "Confirm the live Instagram/Facebook post links from Ready to post, or use a publishing job’s verification action.");
   }
   if (changed && post.status === "ready") {
     Object.assign(data, reviewMachine.revokeApproval(post));
@@ -67,4 +70,4 @@ function prepareUpdate(post, incoming, user, jobs = [], reviewPlatforms = null) 
   return data;
 }
 
-module.exports = { prepareUpdate, contentHash, canApprove, liveLink };
+module.exports = { prepareUpdate, contentHash, canManagePublishing, liveLink };

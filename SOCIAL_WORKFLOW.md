@@ -8,6 +8,7 @@ Admins can use **Reassign pending** to preview and transfer eligible pending pos
 
 ## Approval and publishing
 
+- Social Media Managers can approve, schedule and publish posts for brands they can access, including posts assigned to another manager.
 - Scheduled content changes return the saved post to Pending approval and cancel its pending jobs. Approve the saved version again before publishing.
 - The server checks approval even when requests bypass the UI. Publish now changes the publishing time; it cannot bypass review.
 - The worker claims the post and job under database locks. Editing is blocked after publishing starts. Saved versions are fingerprinted in publishing checkpoints.

@@ -67,7 +67,7 @@ export default function SocialReviewPanel({ post, loaded, canReview, reviewer, c
       <div className="sw-review-checks">{CHECKS.map((label, index) => <label key={label}><input type="checkbox" checked={!!checks[index]} disabled={!loaded || !canReview || busy} onChange={(e) => setChecks((old) => CHECKS.map((_, i) => i === index ? e.target.checked : !!old[i]))} /><span>{label}</span></label>)}</div>
       <label className="sw-review-note" htmlFor="review-change-note">Feedback for the maker<textarea id="review-change-note" rows={3} placeholder="What should we improve?" value={note} disabled={!canReview || busy} onChange={(e) => setNote(e.target.value)} /></label>
       {error && <p className="sw-upload-error" role="alert">{error}</p>}
-      {!canReview && <p className="sw-upload-error">Only the assigned social reviewer or an admin can approve this post.</p>}
+      {!canReview && <p className="sw-upload-error">A social media manager for this brand or an admin can approve this post.</p>}
       <button type="button" className="cal-primary wide" disabled={!ready} onClick={() => action("approve")}>{busy ? "Saving…" : channels.length ? "Approve & schedule" : "Approve for manual posting"}</button>
       <button type="button" className="cal-btn" disabled={!loaded || !canReview || busy} onClick={() => action("changes")}>Request changes</button>
       <p className="sw-review-sub">Approval uses the saved version. Later content changes pause publishing for another review.</p>
