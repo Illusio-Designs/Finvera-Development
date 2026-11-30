@@ -14,7 +14,7 @@ const { sequelize, SocialAccount, SocialPublishJob, SocialPost, Setting } = requ
 const { asyncHandler } = require("../utils/crud");
 const meta = require("../utils/meta");
 const auto = require("../utils/autoPublish");
-const { canApprove, liveLink, contentHash } = require("../utils/socialSafety");
+const { canManagePublishing, liveLink, contentHash } = require("../utils/socialSafety");
 const { rolesOf } = require("../utils/permissions");
 const { UPLOAD_DIR } = require("../middleware/upload");
 
@@ -143,7 +143,7 @@ const retry = asyncHandler(async (req, res) => {
   const outcome = await sequelize.transaction(async (transaction) => {
     const post = await SocialPost.findByPk(original.postId, { transaction, lock: transaction.LOCK.UPDATE });
     const job = await SocialPublishJob.findByPk(original.id, { transaction, lock: transaction.LOCK.UPDATE });
-    if (!post || !job || post.status !== "ready" || !canApprove(post, req.userRow || req.user)) return { status: 403, message: "The approved post must be Ready and assigned to you, or you must be an admin." };
+    if (!post || !job || post.status !== "ready" || !canManagePublishing(post, req.userRow || req.user, req.socialScope)) return { status: 403, message: "A social media manager with access to this brand or an admin can retry an approved Ready post." };
     if (!["failed", "check", "missed"].includes(job.status)) return { status: 400, message: "Only failed, missed or uncertain jobs can be retried." };
     let checkpoint = auto.retryCheckpoint(checkpointOf(job.checkpoint), job.error);
     const coverOnly = job.platform === "facebook" && checkpoint.publishedConfirmed === true && checkpoint.coverPending === true && !!checkpoint.publishedId && !!checkpoint.videoId;
@@ -170,12 +170,12 @@ const markPosted = asyncHandler(async (req, res) => {
   const outcome = await sequelize.transaction(async (transaction) => {
     const post = await SocialPost.findByPk(original.postId, { transaction, lock: transaction.LOCK.UPDATE });
     const job = await SocialPublishJob.findByPk(original.id, { transaction, lock: transaction.LOCK.UPDATE });
-    if (!post || !job || !canApprove(post, req.userRow || req.user)) return false;
+    if (!post || !job || !canManagePublishing(post, req.userRow || req.user, req.socialScope)) return false;
     if (job.status === "publishing") return false;
     await job.update({ status: "published", url, error: null, publishedAt: new Date(), leaseToken: null, leaseUntil: null }, { transaction });
     return true;
   });
-  if (!outcome) return res.status(409).json({ message: "Only the reviewer or admin can confirm a live result, and publishing must have finished." });
+  if (!outcome) return res.status(409).json({ message: "An admin or a social media manager with access to this brand can confirm a live result after publishing finishes." });
   require("../utils/audit").record(req, { action: "other", entity: "social-post", entityId: original.postId, summary: `Confirmed live ${original.platform} post: ${url}` });
   await auto.afterPublished(original.postId);
   res.json({ ok: true });
@@ -186,7 +186,7 @@ const publishNow = asyncHandler(async (req, res) => {
   const outcome = await sequelize.transaction(async (transaction) => {
     const post = await SocialPost.findByPk(req.params.id, { transaction, lock: transaction.LOCK.UPDATE });
     if (!post) return { status: 404, message: "Post not found." };
-    if (post.status !== "ready" || !canApprove(post, req.userRow || req.user)) return { status: 403, message: "Only an approved Ready post can be published by its reviewer or an admin." };
+    if (post.status !== "ready" || !canManagePublishing(post, req.userRow || req.user, req.socialScope)) return { status: 403, message: "A social media manager with access to this brand or an admin can publish an approved Ready post." };
     const jobs = await SocialPublishJob.findAll({ where: { postId: post.id }, transaction, lock: transaction.LOCK.UPDATE });
     if (jobs.some((j) => j.status === "check" || (j.status !== "published" && checkpointOf(j.checkpoint).publishCalled))) return { status: 409, message: "A platform is already live or needs verification. Use its Retry action for a pending cover, and check uncertain results before publishing again." };
     const acc = await SocialAccount.findOne({ where: { client: post.client }, transaction });

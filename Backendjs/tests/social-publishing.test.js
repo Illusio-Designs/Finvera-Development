@@ -4,7 +4,7 @@ const models = require("../src/models");
 const auto = require("../src/utils/autoPublish");
 const controller = require("../src/controllers/publish.controller");
 
-async function invoke(method, { status = "ready", jobStatus = "check", checkpoint = { publishCalled: true, creationId: "old" }, body = {}, platform = "instagram", user = { id: 99, roles: ["admin"] } } = {}) {
+async function invoke(method, { status = "ready", jobStatus = "check", checkpoint = { publishCalled: true, creationId: "old" }, body = {}, platform = "instagram", user = { id: 99, roles: ["admin"] }, socialScope = null } = {}) {
   let writes = 0;
   const post = { id: 1, client: "Demo", status, assigneeId: 33, caption: "approved", media: [], publishTo: ["instagram"] };
   const job = { id: 2, postId: 1, client: "Demo", platform, status: jobStatus, checkpoint, update: async (data) => { writes++; Object.assign(job, data); } };
@@ -19,7 +19,7 @@ async function invoke(method, { status = "ready", jobStatus = "check", checkpoin
   patch(require("../src/utils/audit"), "record", () => {});
   const response = { code: 200, status(code) { this.code = code; return this; }, json(value) { this.value = value; return this; } };
   try {
-    await controller[method]({ params: { id: method === "publishNow" ? 1 : 2 }, body, user, socialScope: null }, response, (err) => { if (err) throw err; });
+    await controller[method]({ params: { id: method === "publishNow" ? 1 : 2 }, body, user, socialScope }, response, (err) => { if (err) throw err; });
     await new Promise((resolve) => setImmediate(resolve));
     return { response, writes, job };
   } finally { for (const [obj, key, value] of originals.reverse()) obj[key] = value; }
@@ -27,6 +27,24 @@ async function invoke(method, { status = "ready", jobStatus = "check", checkpoin
 test("Publish now cannot bypass approval", async () => {
   const result = await invoke("publishNow", { status: "planned" });
   assert.equal(result.response.code, 403); assert.equal(result.writes, 0);
+});
+test("Publish now queues a different manager's Ready post within the same brand", async () => {
+  const result = await invoke("publishNow", {
+    user: { id: 42, roles: ["social"] }, socialScope: new Set(["Demo"]), jobStatus: "scheduled", checkpoint: {},
+  });
+  assert.equal(result.response.code, 200);
+  assert.equal(result.writes, 1);
+  assert.equal(result.job.status, "scheduled");
+  assert.ok(result.job.runAt <= new Date());
+});
+test("Publish now rejects a manager outside the brand and a maker inside it", async () => {
+  for (const [role, brand] of [["social", "Other"], ["graphic", "Demo"]]) {
+    const result = await invoke("publishNow", {
+      user: { id: 33, roles: [role] }, socialScope: new Set([brand]), jobStatus: "scheduled", checkpoint: {},
+    });
+    assert.equal(result.response.code, 403);
+    assert.equal(result.writes, 0);
+  }
 });
 test("Publish now cannot reset an uncertain result", async () => {
   const result = await invoke("publishNow");
@@ -37,7 +55,7 @@ test("Retry cannot reset an uncertain result without explicit confirmation", asy
   assert.equal(result.response.code, 409); assert.equal(result.writes, 0);
 });
 test("Only an admin can authorize reattempting an absent uncertain post", async () => {
-  const result = await invoke("retry", { body: { confirmedAbsent: true }, user: { id: 33, roles: ["social"] } });
+  const result = await invoke("retry", { body: { confirmedAbsent: true }, user: { id: 42, roles: ["social"] }, socialScope: new Set(["Demo"]) });
   assert.equal(result.response.code, 409); assert.equal(result.writes, 0);
 });
 test("Admin absence confirmation is recorded with the replacement checkpoint", async () => {

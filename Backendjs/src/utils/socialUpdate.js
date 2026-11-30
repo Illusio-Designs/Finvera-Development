@@ -18,7 +18,7 @@ async function updateRecord(req) {
       const account = await SocialAccount.findOne({ where: { client: item.client }, transaction });
       reviewPlatforms = require("./autoPublish").targetsFor({ ...before, ...incoming }, account);
     }
-    const data = prepareUpdate(before, incoming, req.userRow || req.user, jobs, reviewPlatforms);
+    const data = prepareUpdate(before, incoming, req.userRow || req.user, jobs, reviewPlatforms, req.socialScope);
     const assigned = { ...before, ...data };
     const needed = roleFor(assigned.status, assigned.format);
     if (data.assigneeId != null && (Number(data.assigneeId) !== Number(before.assigneeId) || needed !== roleFor(before.status, before.format))) {
