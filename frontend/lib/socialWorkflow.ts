@@ -24,6 +24,15 @@ export const roleFor = (status: string, format?: string | null, _step?: string |
   ["approval", "ready", "posted"].includes(status) ? "social" : makerFor(format);
 
 export const indiaToday = (now = new Date()) => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata", year: "numeric", month: "2-digit", day: "2-digit" }).format(now);
+export const indiaTime = (now = new Date()) => new Intl.DateTimeFormat("en-GB", {
+  timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+}).format(now);
+
+export function scheduleAfterApproval(now = new Date()) {
+  const goLive = new Date(now.getTime() + 2 * 60_000);
+  return { postDate: indiaToday(goLive), postTime: indiaTime(goLive) };
+}
+
 export function goLiveAt(post: { postDate?: string | null; postTime?: string | null }) {
   if (!post.postDate) return null;
   const date = new Date(`${post.postDate.slice(0, 10)}T${post.postTime || "10:00"}:00+05:30`);

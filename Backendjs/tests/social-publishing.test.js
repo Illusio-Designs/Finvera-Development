@@ -81,3 +81,26 @@ test("a confirmed live Facebook Reel can retry only its pending cover without ab
   const result = await invoke("retry", { platform: "facebook", jobStatus: "failed", checkpoint });
   assert.equal(result.response.code, 200); assert.equal(result.job.checkpoint.publishedId, "live-video"); assert.equal(result.job.checkpoint.coverPending, true);
 });
+
+test("the publishing queue filters brands and cancelled jobs before limiting results", async (t) => {
+  const { Op } = require("sequelize");
+  const earlier = Array.from({ length: 300 }, (_, id) => ({ id, client: "Other", status: "scheduled" }));
+  const cancelled = { id: 300, client: "Demo", status: "cancelled" };
+  const eligible = { id: 301, postId: 4, client: "Demo", status: "scheduled" };
+  const findJobs = t.mock.method(models.SocialPublishJob, "findAll", async ({ where, limit }) =>
+    [...earlier, cancelled, eligible]
+      .filter((job) => !where.client || where.client[Op.in].includes(job.client))
+      .filter((job) => job.status !== where.status?.[Op.ne])
+      .slice(0, limit));
+  t.mock.method(models.SocialPost, "findAll", async () => []);
+  t.mock.method(models.SocialAccount, "findAll", async () => []);
+
+  let result;
+  const res = { json(value) { result = value; } };
+  const next = (error) => { throw error; };
+  await controller.jobs({ query: {}, socialScope: new Set(["Demo"]) }, res, next);
+  assert.deepEqual(result.map(({ id }) => id), [eligible.id]);
+  await controller.jobs({ query: {}, socialScope: new Set() }, res, next);
+  assert.deepEqual(result, []);
+  assert.equal(findJobs.mock.callCount(), 1);
+});

@@ -122,6 +122,7 @@ const listClients = (crudList) => asyncHandler(async (req, res, next) => {
 /* GET /social-posts. With no query params it behaves exactly as before
    (every column of every post the caller may see). Optional params:
      ?fields=card              → leave out the heavy text/JSON fields (CARD_OMIT)
+     ?fields=calendar          → card fields plus searchable text
      ?from=YYYY-MM-DD&to=…     → postDate inside the window, PLUS every post
                                  with no postDate and every post not yet
                                  'posted' (so overdue work never drops out)
@@ -131,6 +132,7 @@ const listClients = (crudList) => asyncHandler(async (req, res, next) => {
    Rows are read raw (no model instances): same JSON, a fraction of the CPU
    on thousands of posts. */
 const CARD_OMIT = ["caption", "requirements", "remarks", "reference", "tags", "keywords", "timeLog", "poc", "driveLink", "estimateHours"];
+const CALENDAR_OMIT = CARD_OMIT.filter((field) => !["caption", "keywords", "remarks"].includes(field));
 const POST_ORDER = [["postDate", "ASC"], ["postTime", "ASC"], ["position", "ASC"]];
 const POST_SEARCH = ["client", "theme", "topic", "caption", "festive"];
 const POST_BOOLS = ["keywordHashtags"];
@@ -138,7 +140,7 @@ const isDay = (v) => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v);
 /* Raw rows carry TINYINT booleans as 0/1 — match what model instances return. */
 const fixBools = (rows) => { for (const r of rows) for (const k of POST_BOOLS) if (k in r && r[k] != null) r[k] = !!r[k]; return rows; };
 const listPosts = () => asyncHandler(async (req, res) => {
-  const card = req.query.fields === "card";
+  const omitted = req.query.fields === "card" ? CARD_OMIT : req.query.fields === "calendar" ? CALENDAR_OMIT : null;
   const from = isDay(req.query.from) ? req.query.from : null;
   const to = isDay(req.query.to) ? req.query.to : null;
   const mine = req.query.mine === "1" || req.query.mine === "true";
@@ -156,7 +158,7 @@ const listPosts = () => asyncHandler(async (req, res) => {
   if (!req.socialScope && req.query.q) and.push({ [Op.or]: POST_SEARCH.map((f) => ({ [f]: { [Op.like]: `%${req.query.q}%` } })) });
   const items = await SocialPost.findAll({
     where: and.length ? { [Op.and]: and } : {},
-    ...(card ? { attributes: { exclude: CARD_OMIT } } : {}),
+    ...(omitted ? { attributes: { exclude: omitted } } : {}),
     order: POST_ORDER,
     raw: true,
   });

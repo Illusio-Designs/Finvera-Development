@@ -42,6 +42,9 @@ function prepareUpdate(post, incoming, user, jobs = [], reviewPlatforms = null, 
   if (changed && reviewMachine.stateOf(post, jobs) === "live" && !safeTagCorrection) fail(409, "This post may already be live on a platform. After Facebook publishes, only Instagram profile tags can be corrected here; other content changes require a revised post.");
   if (data.status && data.status !== post.status && !["ready", "posted"].includes(data.status)) {
     if (!workflow.canMove(post.status, data.status)) fail(409, "Use Start work, Upload, Review and Schedule in order. This stage cannot be skipped.");
+    if (post.status === "approval" && data.status === "production" && !canManagePublishing(post, user, socialScope)) {
+      fail(403, "A social media manager with access to this brand or an admin can request changes.");
+    }
     const next = { ...post, ...data };
     if (["production", "approval"].includes(data.status) && !next.assigneeId) fail(400, "Choose the person responsible before moving this work.");
     if (data.status === "approval" && !require("./socialPreflight").array(next.media).length) fail(400, "Upload the finished work before sending for review.");
