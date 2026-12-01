@@ -2,6 +2,7 @@
 import { useDisclosure } from "@/lib/useDisclosure";
 import "./shell.css";
 import "@/components/admin/workspace-tokens.css";
+import "@/components/admin/workspace.css";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
