@@ -67,6 +67,9 @@ function prepareUpdate(post, incoming, user, jobs = [], reviewPlatforms = null, 
   if (data.status && data.status !== post.status && !["ready", "posted"].includes(data.status)) {
     const allowed = { planned: ["client", "production"], client: ["planned", "production"], production: ["planned", "client", "approval"], approval: ["production"], ready: ["approval"], posted: [] };
     if (!(allowed[post.status] || []).includes(data.status)) fail(409, "Use Start work, Upload, Review and Schedule in order. This stage cannot be skipped.");
+    if (post.status === "approval" && data.status === "production" && !canManagePublishing(post, user, socialScope)) {
+      fail(403, "A social media manager with access to this brand or an admin can request changes.");
+    }
     const next = { ...post, ...data };
     if (["production", "approval"].includes(data.status) && !next.assigneeId) fail(400, "Choose the person responsible before moving this work.");
     if (data.status === "approval" && !require("./socialPreflight").array(next.media).length) fail(400, "Upload the finished work before sending for review.");

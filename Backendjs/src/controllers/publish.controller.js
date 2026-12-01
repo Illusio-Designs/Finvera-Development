@@ -113,10 +113,14 @@ const disconnect = asyncHandler(async (req, res) => {
 
 /* ── Queue ── */
 const jobs = asyncHandler(async (req, res) => {
-  const where = {};
+  if (req.socialScope && !req.socialScope.size) return res.json([]);
+  const where = { status: { [Op.ne]: "cancelled" } };
+  if (req.socialScope) where.client = { [Op.in]: [...req.socialScope] };
   if (req.query.postId) where.postId = Number(req.query.postId);
   else where[Op.or] = [{ status: { [Op.in]: ["scheduled", "publishing", "failed", "check", "missed"] } }, { updatedAt: { [Op.gte]: new Date(Date.now() - 14 * 86400000) } }];
-  const rows = (await SocialPublishJob.findAll({ where, order: [["runAt", "ASC"]], limit: 300 })).filter((j) => inScope(req, j.client) && j.status !== "cancelled");
+  const candidates = await SocialPublishJob.findAll({ where, order: [["runAt", "ASC"], ["id", "ASC"]], limit: 300 });
+  // Match the exact brand name even when the database uses a case-insensitive collation.
+  const rows = candidates.filter((job) => inScope(req, job.client));
   const posts = await SocialPost.findAll({ where: { id: [...new Set(rows.map((j) => j.postId))] }, attributes: ["id", "theme", "format", "client", "status", "postDate", "postTime"] });
   const accs = await SocialAccount.findAll();
   const byId = new Map(posts.map((p) => [p.id, p]));
