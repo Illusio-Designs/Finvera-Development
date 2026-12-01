@@ -11,7 +11,7 @@ import { useWorkflowDialog, useImportWizard } from "@/lib/useWorkflowDialog";
 import { hydrateEditor } from "@/lib/socialWorkMachine";
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
-import { chainFor, isVideoFormat, makerFor, roleFor, nextStage, indiaToday, overdueAt, moveArtwork, type SocialRole as Role, type SocialStage as Stage } from "@/lib/socialWorkflow";
+import { chainFor, isVideoFormat, makerFor, roleFor, nextStage, indiaToday, indiaTime, scheduleAfterApproval, overdueAt, moveArtwork, type SocialRole as Role, type SocialStage as Stage } from "@/lib/socialWorkflow";
 import { api } from "@/lib/adminApi";
 import { toast } from "@/lib/toast";
 import { instagramSafeAll } from "@/lib/igImage";
@@ -126,8 +126,7 @@ const EDITABLE: (keyof Post)[] = ["team", "step", "client", "status", "postDate"
   "format", "requirements", "reference", "dataStatus", "poc", "caption", "tags", "keywords", "channels", "remarks",
   "media", "publishTo", "keywordHashtags"];
 
-/* Left out of the board's "card" list (?fields=card) and fetched with the
-   full post (GET /social-posts/:id) when its details card or editor opens. */
+/* Tracks which fields still need hydration when opening a post or editor. */
 const HEAVY: (keyof Post)[] = ["caption", "requirements", "remarks", "reference", "tags", "keywords", "timeLog", "poc", "driveLink", "estimateHours"];
 const heavyOf = (p: Partial<Post>, skip?: Set<keyof Post>) =>
   Object.fromEntries(HEAVY.filter((k) => k in p && !skip?.has(k)).map((k) => [k, p[k]])) as Partial<Post>;
@@ -138,8 +137,7 @@ function toArr<T = unknown>(v: unknown): T[] {
   if (typeof v === "string" && v.trim().startsWith("[")) { try { const a = JSON.parse(v); return Array.isArray(a) ? a : []; } catch { return []; } }
   return [];
 }
-/* A post is "full" when the server sent every heavy field (older backends
-   ignore ?fields=card and always do). Heavy fields that weren't sent stay
+/* A post is "full" when the server sent every heavy field. Fields that weren't sent stay
    absent, so a save can tell "not loaded" from "empty". */
 const normPost = (p: Post): Post => ({
   ...p,
@@ -319,6 +317,7 @@ export default function SocialCalendar() {
   const limited = !roles.includes("admin");
   const canManagePublishing = rolesReady && (!limited || roles.includes("social"));
   const meId = me?.id ?? null;
+  const defaultView = canManagePublishing ? "board" : "mine";
   const [{ post: linkedPost, assignedToMe }, setCalendarLink] = useState<CalendarLink>({ post: null, assignedToMe: false });
   const [profileOpen, setProfileOpen] = useState(false);
   const [posts, setPosts] = useState<Post[]>([]);
@@ -328,7 +327,10 @@ export default function SocialCalendar() {
   const [loading, setLoading] = useState(true);
   const [client, setClient] = useState("");
   const [view, setView] = useState<View | null>(null);
-  const [preferencesReady, setPreferencesReady] = useState(false);
+  const [preferencesUser, setPreferencesUser] = useState<number | null>(null);
+  const preferencesReady = meId != null && preferencesUser === meId;
+  const [publishingError, setPublishingError] = useState({ accounts: false, jobs: false });
+  const publishingRequest = useRef(0);
   const [month, setMonth] = useState("");
   const [format, setFormat] = useState("");
   const [who, setWho] = useState("");
@@ -382,10 +384,14 @@ export default function SocialCalendar() {
   const fileRef = useRef<HTMLInputElement | null>(null);
 
   async function loadPublishing() {
-    const accountsRequest = api.socialAccounts().then(rows => setAccounts(Array.isArray(rows) ? rows : []))
-      .catch(() => {});
-    const [j] = await Promise.all([api.publishJobs().catch(() => []), accountsRequest]);
-    setJobs(Array.isArray(j) ? j : []);
+    const request = ++publishingRequest.current;
+    const [accountsResult, jobsResult] = await Promise.allSettled([api.socialAccounts(), api.publishJobs()]);
+    if (request !== publishingRequest.current) return;
+    const accountRows = accountsResult.status === "fulfilled" && accountsResult.value;
+    const jobRows = jobsResult.status === "fulfilled" && jobsResult.value;
+    if (Array.isArray(accountRows)) setAccounts(accountRows);
+    if (Array.isArray(jobRows)) setJobs(jobRows);
+    setPublishingError({ accounts: !Array.isArray(accountRows), jobs: !Array.isArray(jobRows) });
   }
   /* Back from Facebook's login: pick which Page (and its Instagram) is this brand's. */
   useEffect(() => {
@@ -405,7 +411,7 @@ export default function SocialCalendar() {
     if (!firstLoadDone.current) setLoading(true);
     try {
       const [p, c, u] = await Promise.all([
-        api.listSocialPosts({ fields: "card" }), api.list("social-clients"),
+        api.listSocialPosts({ fields: "calendar" }), api.list("social-clients"),
         api.listUsers().catch(() => []),
       ]);
       // Light card posts. Heavy fields already fetched for a post are kept so an
@@ -425,15 +431,22 @@ export default function SocialCalendar() {
     finally { setLoading(false); }
   }
   useEffect(() => {
-    try {
-      const saved = localStorage.getItem("fv_social_view");
-      if (saved === "board" || saved === "calendar" || saved === "mine" || saved === "schedule") setView(saved);
-      setClient(localStorage.getItem("fv_social_client") || "");
-    } catch { /* unavailable storage */ }
-    setPreferencesReady(true);
     void load();
     void loadPublishing();
   }, []);
+  useEffect(() => {
+    if (meId == null) return;
+    let savedView: View | null = null;
+    let savedBrand = "";
+    try {
+      const saved = localStorage.getItem(`fv_social_view:${meId}`);
+      if (saved === "board" || saved === "calendar" || saved === "mine") savedView = saved;
+      savedBrand = localStorage.getItem(`fv_social_client:${meId}`) || "";
+    } catch { /* unavailable storage */ }
+    setView(savedView);
+    setClient(savedBrand);
+    setPreferencesUser(meId);
+  }, [meId]);
   useEffect(() => {
     if (rolesReady && !limited) api.list("users").then(rows => setTeam(Array.isArray(rows) ? rows : [])).catch(() => {});
   }, [rolesReady, limited]);
@@ -474,14 +487,14 @@ export default function SocialCalendar() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loading, linkedPost, !!editing]);
   useEffect(() => {
-    if (!assignedToMe || !rolesReady || !meId) return;
+    if (!assignedToMe || !rolesReady || !preferencesReady || !meId) return;
     setView(limited ? "mine" : "board");
     setWho(limited ? "" : String(meId));
     setClient(""); setMonth(""); setFormat(""); setQuery("");
     const url = new URL(location.href);
     url.searchParams.delete("assigned");
     window.history.replaceState(null, "", url.pathname + url.search + url.hash);
-  }, [assignedToMe, rolesReady, limited, meId]);
+  }, [assignedToMe, rolesReady, preferencesReady, limited, meId]);
   const viewedFull = viewId != null ? !!posts.find((x) => x.id === viewId)?._full : true;
   const uploadFull = uploadId != null ? !!posts.find((p) => p.id === uploadId)?._full : true;
   const editingFull = editing?.id ? !!editing._full : true;
@@ -545,18 +558,22 @@ export default function SocialCalendar() {
     document.addEventListener("keydown", onKey);
     return () => { document.body.style.overflow = beforeOverflow; document.removeEventListener("keydown", onKey); previous?.focus(); };
   }, [uploadId]);
-  useEffect(() => {
-    if (!preferencesReady) return;
-    try {
-      if (view) localStorage.setItem("fv_social_view", view);
-      localStorage.setItem("fv_social_client", client);
-    } catch { /* unavailable storage */ }
-  }, [view, client, preferencesReady]);
-
   const clientNames = useMemo(
     () => [...new Set([...clientRows.map((c) => c.name), ...posts.map((p) => p.client)].filter(Boolean))].sort((a, b) => a.localeCompare(b)),
     [clientRows, posts],
   );
+  useEffect(() => {
+    if (!preferencesReady || !firstLoadDone.current) return;
+    const validBrand = clientNames.includes(client) ? client : "";
+    if (client !== validBrand) {
+      setClient(validBrand);
+      setMonth("");
+    }
+    try {
+      if (view) localStorage.setItem(`fv_social_view:${meId}`, view);
+      localStorage.setItem(`fv_social_client:${meId}`, validBrand);
+    } catch { /* unavailable storage */ }
+  }, [view, client, clientNames, meId, preferencesReady]);
   const userById = (id?: number | null) => users.find((u) => u.id === id);
   const scope = posts.filter((p) => !client || p.client === client);
   const months = [...new Set(scope.map((p) => (p.postDate || "").slice(0, 7)).filter(Boolean))].sort().reverse();
@@ -666,12 +683,9 @@ export default function SocialCalendar() {
     if (p.postDate < t) return true;
     if (p.postDate > t) return false;
     const m = /^(\d{1,2}):(\d{2})/.exec(p.postTime || "10:00");
-    const [nh, nm] = hhmm(new Date()).split(":").map(Number);
+    const [nh, nm] = indiaTime().split(":").map(Number);
     return !!m && nh * 60 + nm > +m[1] * 60 + +m[2];
   };
-  // Go-live times are India time, whatever timezone the browser is in.
-  const hhmm = (d: Date) => d.toLocaleTimeString("en-GB", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", hour12: false });
-  const istToday = () => new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
   const [handoff, setHandoff] = useWorkflowDialog<Handoff>();
   const peopleFor = (role: Role) => users.filter((u) => (u.roles || []).includes(role));
   function approvalPeople(p: Post) {
@@ -704,7 +718,7 @@ export default function SocialCalendar() {
         if (!handoff.newDate) return toast("Pick the new go-live date", "warn");
         patch = { ...patch, postDate: handoff.newDate, postTime: handoff.newTime || "10:00", dueDate: weekBefore(handoff.newDate) };
       } else {
-        patch = { ...patch, postDate: istToday(), postTime: hhmm(new Date(Date.now() + 2 * 60000)) };
+        patch = { ...patch, ...scheduleAfterApproval() };
       }
     }
     setHandoff({ ...handoff, busy: true });
@@ -1227,7 +1241,7 @@ export default function SocialCalendar() {
   function renderMine() {
     const groups = scheduleGroups(list.filter((p) => p.assigneeId === meId));
     if (!groups.length) return <div className="cal-empty">{!clientNames.length
-      ? "No brands assigned to you yet. Ask an admin to give you access under Users → Social media brands."
+      ? "No brands assigned to you yet. Ask an admin to give you access under Users & access → Content planner brands."
       : "You're clear for now. Posts appear here when they reach your stage."}</div>;
     return (
       <div className="cal-sched">
@@ -1354,7 +1368,8 @@ export default function SocialCalendar() {
       if (p.status !== "ready" && p.status !== "production") return null;
       return (
         <div className="cal-vsec"><h4>Auto-publishing</h4>
-          <p className="adm-hint" style={{ margin: 0 }}>{p.client} isn't connected to Instagram / Facebook yet{limited ? " — ask an admin to connect it." : <> — connect it in <a className="cal-link" href="/dashboard/social-studio?tab=channels">Social studio</a> and Ready posts publish themselves.</>}</p>
+          {publishingError.accounts ? <p className="adm-hint">Couldn’t verify this brand’s connected accounts.</p> :
+          <p className="adm-hint" style={{ margin: 0 }}>{p.client} isn't connected to Instagram / Facebook yet{limited ? " — ask an admin to connect it." : <> — connect it in <a className="cal-link" href="/dashboard/social-studio?tab=channels">Social studio</a> and Ready posts publish themselves.</>}</p>}
         </div>
       );
     }
@@ -1364,7 +1379,8 @@ export default function SocialCalendar() {
       <div className="cal-vsec cal-pub">
         <h4>Auto-publishing</h4>
         <details className="cal-task-section"><DisclosureSummary>Media diagnostics</DisclosureSummary><button type="button" className="cal-btn sm" onClick={() => inspectArtwork(p)}>Check media</button></details>
-        {!js.length && <p className="adm-hint" style={{ margin: 0 }}>
+        {!js.length && publishingError.jobs && <p className="adm-hint">Couldn’t verify this post’s publishing jobs.</p>}
+        {!js.length && !publishingError.jobs && <p className="adm-hint" style={{ margin: 0 }}>
           {p.status === "posted" ? "Already posted." : `Goes out on ${platformsFor(p).map((x) => PLATFORM_NAME[x]).join(" and ") || "—"} by itself at ${when} once it's in Ready to post.`}
           {!media.length && p.status !== "posted" && platformsFor(p).includes("instagram") && " Add the image or video in Edit post — Instagram needs it."}
         </p>}
@@ -1451,7 +1467,7 @@ export default function SocialCalendar() {
   const set = (patch: Partial<Post>) => { Object.keys(patch).forEach((k) => dirty.current.add(k as keyof Post)); setEditing((e) => ({ ...e, ...patch })); };
   const txt = (k: keyof Post) => String(editing?.[k] ?? "");
   const views: [View, string][] = limited ? [["mine", "My work"], ["board", "Board"], ["calendar", "Calendar"]] : [["board", "Board"], ["calendar", "Calendar"]];
-  const preferredView = view || (limited ? "mine" : "board");
+  const preferredView = view || defaultView;
   const activeView: View = (!limited && preferredView === "mine") || preferredView === "schedule" ? "board" : preferredView;
   const initialLoading = loading || !rolesReady || !preferencesReady;
   const hasLoadFailure = !!loadError && !firstLoadDone.current;
@@ -1468,7 +1484,7 @@ export default function SocialCalendar() {
   return (
     <div className="cal-page">
       <Suspense fallback={null}><CalendarLinkReader onChange={setCalendarLink} /></Suspense>
-      <WorkspaceHero eyebrow="Social media" title={limited ? "My work" : "Content calendar"} description={limited ? "Review your assigned posts and upcoming deadlines." : "Plan, review, and publish posts across your brands."} actions={
+      <WorkspaceHero eyebrow="Social media" title={activeView === "mine" ? "My work" : "Content calendar"} description={activeView === "mine" ? "Review your assigned posts and upcoming deadlines." : "View posts and upcoming deadlines for your brands."} actions={
         <div className="cal-head-actions">
           <button type="button" className="cal-primary" onClick={newPost} disabled={controlsDisabled || (limited && !clientNames.length)}>+ New post</button>
           <WorkspaceActionMenu label="Calendar tools" disabled={controlsDisabled}>
@@ -1493,6 +1509,10 @@ export default function SocialCalendar() {
       {profileOpen && <SocialProfileEditor initialClient={client || undefined} onClose={() => setProfileOpen(false)} />}
 
       {loadError && <div className="cal-load-error" role="alert"><div><b>{hasLoadFailure ? "Couldn’t load the content calendar" : "Couldn’t refresh the content calendar"}</b><p>{loadError}</p></div><button type="button" className="cal-btn" onClick={load}>Try again</button></div>}
+      {(publishingError.accounts || publishingError.jobs) && <div className="cal-load-error" role="alert">
+        <div><b>Couldn’t refresh publishing status</b><p>{publishingError.accounts && publishingError.jobs ? "Connected accounts and publishing jobs" : publishingError.accounts ? "Connected accounts" : "Publishing jobs"} could not be loaded.</p></div>
+        <button type="button" className="cal-btn" onClick={loadPublishing}>Try again</button>
+      </div>}
       <div className="cal-intro" aria-label="Calendar overview">
         <span><b>{initialLoading ? <Shimmer width="3ch" height={15} /> : list.length}</b> posts in this view</span>
         <span className="review"><i /><b>{initialLoading ? <Shimmer width="3ch" height={15} /> : list.filter((post) => post.status === "approval").length}</b> ready for review</span>
@@ -1530,7 +1550,7 @@ export default function SocialCalendar() {
           </div>}
       </LoadingRegion> : hasLoadFailure ? null : !posts.length && activeView !== "mine" ? (
         <div className="cal-empty">{limited && !clientNames.length
-          ? "No brands assigned to you yet. Ask an admin to give you access under Users → Social media brands."
+          ? "No brands assigned to you yet. Ask an admin to give you access under Users & access → Content planner brands."
           : limited ? "Nothing is assigned to you right now. Posts appear here when they reach your stage."
           : "No posts yet. Import a brand's media calendar sheet (Excel or CSV). A new brand is added automatically from the upload."}</div>
       ) : activeView === "mine" ? renderMine() : activeView === "calendar" ? renderCalendar() : renderBoard()}

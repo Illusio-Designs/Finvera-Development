@@ -54,3 +54,13 @@ test("Facebook live permits Instagram-only tag corrections and requires review",
   assert.throws(() => prepareUpdate(post, { tags: "creator" }, reviewer, [...jobs.slice(0, 1), { platform: "instagram", status: "failed", checkpoint: { publishCalled: true } }]), { status: 409 });
   assert.throws(() => prepareUpdate(post, { tags: "creator" }, reviewer, [{ platform: "instagram", status: "published" }]), { status: 409 });
 });
+
+test("requesting changes requires review permission on the post's brand", () => {
+  const pending = { ...post, status: "approval" };
+  const handoff = { status: "production", assigneeId: 11 };
+  const maker = { id: 11, roles: ["graphic"] };
+  assert.throws(() => prepareUpdate(pending, handoff, maker, [], null, scope), { status: 403 });
+  assert.throws(() => prepareUpdate(pending, handoff, reviewer, [], null, new Set(["Other"])), { status: 403 });
+  assert.equal(prepareUpdate(pending, handoff, reviewer, [], null, scope).status, "production");
+  assert.equal(prepareUpdate(pending, handoff, { roles: ["admin"] }).status, "production");
+});

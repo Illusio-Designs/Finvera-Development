@@ -63,3 +63,12 @@ test('carousel reordering preserves each artwork and its positioned tags', () =>
   assert.equal(reordered[0], second); assert.equal(reordered[1], first);
   assert.equal(first.userTags[0].x, 0.2);
 });
+
+test('approval just before midnight schedules both date and time for the next day in India', () => {
+  const next = ui.scheduleAfterApproval(new Date('2026-11-30T18:29:00Z'));
+  assert.equal(next.postDate, '2026-12-01');
+  assert.equal(next.postTime, '00:01');
+  const sameDay = ui.scheduleAfterApproval(new Date('2026-11-30T04:30:00Z'));
+  assert.equal(sameDay.postDate, '2026-11-30');
+  assert.equal(sameDay.postTime, '10:02');
+});

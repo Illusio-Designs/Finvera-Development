@@ -8,7 +8,10 @@ export const API_BASE = (process.env.NEXT_PUBLIC_API_URL || "https://api.finvera
 const TOKEN_KEY = "fv_admin_token";
 
 export const getToken = () => (typeof window !== "undefined" ? localStorage.getItem(TOKEN_KEY) : null);
-export const setToken = (t: string) => localStorage.setItem(TOKEN_KEY, t);
+export const setToken = (t: string) => {
+  if (t !== getToken()) clearApiMemo();
+  localStorage.setItem(TOKEN_KEY, t);
+};
 export const clearToken = () => {
   localStorage.removeItem(TOKEN_KEY);
   void syncAppBadge(0);
@@ -220,10 +223,10 @@ export const api = {
   today: (): Promise<Today> => req(`/today`),
 
   /* Social media calendar — `fields: "card"` drops the heavy text fields
-     (caption, requirements…); `from`/`to` (YYYY-MM-DD) limit dated posts to a
+     (caption, requirements…); `fields: "calendar"` keeps searchable text. `from`/`to` (YYYY-MM-DD) limit dated posts to a
      go-live range (open and undated posts always come back). Older backends
      ignore these and return everything. getSocialPost returns the full post. */
-  listSocialPosts: (q: { fields?: "card"; from?: string; to?: string; mine?: "1" } = {}) => {
+  listSocialPosts: (q: { fields?: "card" | "calendar"; from?: string; to?: string; mine?: "1" } = {}) => {
     const qs = new URLSearchParams(Object.entries(q).filter(([, v]) => v) as [string, string][]).toString();
     return req(`/social-posts${qs ? `?${qs}` : ""}`);
   },

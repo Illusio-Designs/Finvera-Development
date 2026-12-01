@@ -38,8 +38,7 @@ const istShort = () => new Date().toLocaleDateString("en-GB", { weekday: "short"
 
 /* App shell: sidebar (collapsible on desktop, a drawer on phones), top bar
    with breadcrumb, command palette, notifications and the account menu.
-   The layout stays mounted across page changes, so /auth/me is fetched once
-   and the badge poll keeps running — nothing refetches on navigation. */
+   Session and badge data are refreshed while the dashboard stays mounted. */
 export default function AdminLayout({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
@@ -52,6 +51,9 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
   const [tip, setTip] = useState<{ text: string; y: number } | null>(null); // rail tooltip (collapsed)
   const [me, setMe] = useState<Me>(null);
   const [meDone, setMeDone] = useState(false);
+  const [sessionError, setSessionError] = useState(false);
+  const [checkingSession, setCheckingSession] = useState(false);
+  const pendingSession = useRef<string | null>(null);
   const [sectionsOpen, setSectionsOpen] = useState(false);
   const sidebarRef = useRef<HTMLElement>(null);
   const burgerRef = useRef<HTMLButtonElement>(null);
@@ -64,14 +66,33 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
 
   useEffect(() => { try { setCollapsed(localStorage.getItem(COLLAPSE_KEY) === "1"); } catch { /* storage blocked */ } }, []);
   useEffect(() => { setToday(istShort()); setMac(/Mac|iPhone|iPad/.test(navigator.platform)); }, []);
-  useEffect(() => {
-    if (getToken()) api.me().then((r) => setMe(r?.user ?? r)).catch(() => {}).finally(() => setMeDone(true));
-    else setMeDone(true);
+  const refreshSession = useCallback(async () => {
+    const token = getToken();
+    if (!token || pendingSession.current === token) return;
+    pendingSession.current = token;
+    setCheckingSession(true);
+    try {
+      const response = await api.me();
+      if (getToken() !== token) return;
+      const user = response?.user ?? response;
+      if (user?.id == null) throw new Error("Missing session user.");
+      setMe(user);
+      setMeDone(true);
+      setSessionError(false);
+    } catch {
+      if (getToken() === token) setSessionError(true);
+    } finally {
+      if (pendingSession.current === token) {
+        pendingSession.current = null;
+        setCheckingSession(false);
+      }
+    }
   }, []);
-  useEffect(()=>{
-    const refresh=()=>{if(getToken())api.me().then(r=>{setMe(r?.user??r);setMeDone(true);}).catch(()=>{});};
-    return visibleInterval(refresh,60000);
-  },[]);
+
+  useEffect(() => {
+    void refreshSession();
+    return visibleInterval(refreshSession, 60000);
+  }, [refreshSession]);
   /* My account page saved the profile → refresh the name/avatar shown here. */
   useEffect(() => {
     const onMe = (e: Event) => setMe((m) => ({ ...(m || {}), ...((e as CustomEvent).detail || {}) }));
@@ -200,10 +221,10 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
 
   /* Route guard — bounce to the dashboard if the roles can't see this page. */
   useEffect(() => {
-    if (!roles.length) return;
+    if (!meDone) return;
     if (active && !rolesCan(roles, active.area)) router.replace("/dashboard");
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rolesKey, active, router]);
+  }, [meDone, rolesKey, active, router]);
 
   useEffect(() => { setOpen(false); setPalette(false); }, [pathname]);
 
@@ -318,7 +339,15 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
             <NotificationBell />
           </header>
 
-          <main className="adm-content sh-page fw-surface" id="main">{children}</main>
+          <main className="adm-content sh-page fw-surface" id="main">
+            {sessionError && <div className="fw-error" role="alert">
+              <span>Couldn’t verify your dashboard permissions.</span>
+              <button type="button" className="adm-btn ghost" disabled={checkingSession} onClick={refreshSession}>
+                {checkingSession ? "Checking…" : "Try again"}
+              </button>
+            </div>}
+            {meDone && rolesCan(roles, active?.area ?? null) ? children : !sessionError && <p role="status">Checking dashboard permissions…</p>}
+          </main>
 
           <footer className="sh-footer">
             <span>© 2026 Finvera Solutions LLP</span>
